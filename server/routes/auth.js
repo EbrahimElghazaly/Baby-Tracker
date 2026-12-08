@@ -57,6 +57,36 @@ router.post('/login', loginLimiter, (req, res) => {
   return res.json({ user: auth.publicUser(user) });
 });
 
+/**
+ * First-run bootstrap for the single manager account.
+ * Only usable while the manager row exists with no password yet; afterwards it
+ * is permanently closed and the manager must sign in normally.
+ */
+router.post('/manager-setup', loginLimiter, (req, res) => {
+  const manager = managerRow();
+  if (!manager) return res.status(400).json({ error: 'No manager account exists in this workspace.' });
+  if (manager.password_hash) {
+    return res.status(409).json({ error: 'The manager account is already set up. Please sign in.' });
+  }
+  const row = db.get('SELECT * FROM users WHERE id = ?', [manager.id]);
+  const mail = email(req.body?.email);
+  if (String(row.email || '').toLowerCase() !== mail) {
+    return res.status(400).json({ error: 'That email does not match the manager account for this workspace.' });
+  }
+  const problem = auth.passwordProblem(req.body?.password);
+  if (problem) bad(problem);
+
+  db.run("UPDATE users SET password_hash = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?", [
+    auth.hashPassword(req.body.password),
+    manager.id,
+  ]);
+  const { token } = auth.createSession(manager.id, req.headers['user-agent']);
+  auth.setSessionCookie(req, res, token);
+  logActivity(manager.id, 'manager_account_setup', 'user', manager.id);
+  const fresh = db.get('SELECT * FROM users WHERE id = ?', [manager.id]);
+  return res.json({ user: auth.publicUser(fresh) });
+});
+
 router.post('/logout', (req, res) => {
   auth.destroySession(req.sessionToken);
   auth.clearSessionCookie(req, res);
