@@ -378,6 +378,37 @@ test('PDF reports are generated for the manager and blocked for members', async 
   assert.equal(forbidden.status, 403, 'team reports are manager only');
 });
 
+test('Arabic report text is shaped and the PDF embeds the Amiri font', async () => {
+  const { shapeRtl, hasArabic } = require('../server/lib/pdf.js');
+
+  assert.equal(hasArabic('الفصل الثاني'), true);
+  assert.equal(hasArabic('Chapter 2'), false);
+  const shaped = shapeRtl('الفصل الثاني');
+  assert.match(
+    shaped,
+    /[\uFB50-\uFDFF\uFE70-\uFEFF]/,
+    'Arabic text must be converted to presentation forms so letters join'
+  );
+  const mixed = shapeRtl('تقرير team 2');
+  assert.ok(mixed.includes('team 2'), 'Latin tokens inside Arabic text keep their own order');
+
+  const arabicName = 'مشروع التخرج — إدارة الفريق';
+  const patched = await manager.request('/api/project', { method: 'PATCH', body: { project_name: arabicName } });
+  assert.equal(patched.status, 200);
+
+  const res = await manager.request('/api/reports/team.pdf');
+  assert.equal(res.status, 200);
+  const pdf = Buffer.from(await res.arrayBuffer());
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.ok(
+    pdf.includes(Buffer.from('Amiri')),
+    'an Arabic report must embed the Amiri font instead of falling back to a Latin font'
+  );
+
+  const restored = await manager.request('/api/project', { method: 'PATCH', body: { project_name: 'Capstone Hub Project' } });
+  assert.equal(restored.status, 200);
+});
+
 test('chapter analysis extracts only real headings and never auto-creates tasks', async () => {
   const corrupt = await manager.request(`/api/chapters/${chapterId}/analyze`, {
     method: 'POST',
