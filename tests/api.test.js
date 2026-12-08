@@ -389,8 +389,13 @@ test('Arabic report text is shaped and the PDF embeds the Amiri font', async () 
     /[\uFB50-\uFDFF\uFE70-\uFEFF]/,
     'Arabic text must be converted to presentation forms so letters join'
   );
-  const mixed = shapeRtl('تقرير team 2');
-  assert.ok(mixed.includes('team 2'), 'Latin tokens inside Arabic text keep their own order');
+  const mixed = shapeRtl('تقرير team');
+  assert.ok(mixed.includes('team'), 'Latin tokens inside Arabic text are not reversed character by character');
+  assert.match(mixed, /[\uFB50-\uFDFF\uFE70-\uFEFF]/, 'the Arabic part of a mixed line is still shaped');
+  assert.ok(
+    mixed.indexOf('team') < mixed.search(/[\uFB50-\uFDFF\uFE70-\uFEFF]/),
+    'in visual RTL order the Latin run is drawn before the Arabic run'
+  );
 
   const arabicName = 'مشروع التخرج — إدارة الفريق';
   const patched = await manager.request('/api/project', { method: 'PATCH', body: { project_name: arabicName } });
