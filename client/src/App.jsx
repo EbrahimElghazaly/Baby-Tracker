@@ -43,6 +43,8 @@ export default function App() {
     <Routes>
       <Route path="/login" element={loading ? <Loading /> : user ? <Navigate to="/" replace /> : <Login />} />
       <Route path="/invite/:token" element={<Invite />} />
+      <Route path="/accept-invite" element={<Invite />} />
+      <Route path="/reset-password" element={<Invite />} />
       <Route
         path="/"
         element={
