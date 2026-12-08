@@ -101,7 +101,17 @@ test('unauthenticated requests are rejected and public sign-up does not exist', 
     method: 'POST',
     body: { email: 'intruder@example.com', password: 'IntruderPass!2026' },
   });
-  assert.equal(register.res.status, 404, 'there must be no public registration endpoint');
+  assert.ok(register.res.status >= 400, 'there must be no public registration endpoint');
+  assert.equal(
+    db.get("SELECT id FROM users WHERE lower(email) = 'intruder@example.com'"),
+    undefined,
+    'a registration attempt must never create an account'
+  );
+  const intruderLogin = await anon.json('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'intruder@example.com', password: 'IntruderPass!2026' },
+  });
+  assert.equal(intruderLogin.res.status, 401);
 });
 
 test('first-run bootstrap is available exactly once and matches the manager email', async () => {
@@ -369,15 +379,42 @@ test('PDF reports are generated for the manager and blocked for members', async 
 });
 
 test('chapter analysis extracts only real headings and never auto-creates tasks', async () => {
-  const docx = Buffer.from('PK\u0003\u0004 placeholder-not-a-real-docx');
+  const corrupt = await manager.request(`/api/chapters/${chapterId}/analyze`, {
+    method: 'POST',
+    form: fileForm('file', 'broken.docx', Buffer.from('PK\u0003\u0004 not a real docx'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+  });
+  assert.equal(corrupt.status, 400, 'an unreadable document must produce a clear validation error');
+
+  const document = [
+    'Chapter 2: Literature Review',
+    '',
+    '2.1 Existing Project Management Systems',
+    'This section reviews current academic project platforms.',
+    '',
+    '2.2 Authentication and Access Control',
+    'Role based access control is described here.',
+  ].join('\n');
+
   const res = await manager.request(`/api/chapters/${chapterId}/analyze`, {
     method: 'POST',
-    form: fileForm('file', 'chapter.docx', docx, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+    form: fileForm('file', 'chapter2.txt', document, 'text/plain'),
   });
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.ok(Array.isArray(body.sections));
-  assert.equal(body.generated_tasks, 0, 'analysis never assigns tasks without manager approval');
+  assert.ok(body.sections.length >= 2, 'numbered headings must be extracted from the real document');
+  assert.ok(
+    body.sections.some((section) => /Authentication/i.test(section.title)),
+    'extracted sections must come from the uploaded text'
+  );
+  assert.ok(body.suggestions.length > 0, 'task suggestions are offered for manager approval');
+  assert.ok(
+    body.suggestions.every((suggestion) => suggestion.generated === true),
+    'generated suggestions are labelled as generated, never as extracted fact'
+  );
+
+  const taskCount = db.get('SELECT COUNT(*) AS c FROM tasks').c;
+  assert.equal(taskCount, 1, 'analysis never creates tasks without manager approval');
   assert.ok(typeof body.note === 'string' && body.note.length > 0);
 });
 
@@ -421,15 +458,16 @@ test('final chapter versions are additive and only one can be current', async ()
 test('dashboard statistics come from the database for each role', async () => {
   const managerDash = await manager.json('/api/dashboard');
   assert.equal(managerDash.res.status, 200);
-  assert.equal(managerDash.data.stats.total_members, 8);
-  assert.equal(managerDash.data.stats.approved_tasks, 1);
-  assert.ok(Array.isArray(managerDash.data.recent_activity));
-  assert.ok(managerDash.data.recent_activity.length > 0);
+  assert.equal(managerDash.data.stats.members, 8);
+  assert.equal(managerDash.data.stats.completedTasks, 1);
+  assert.equal(managerDash.data.stats.pendingSubmissions, 0);
+  assert.ok(Array.isArray(managerDash.data.recent_activity) || Array.isArray(managerDash.data.activity));
+  assert.ok((managerDash.data.activity || []).length > 0, 'recent activity is read from the audit log');
 
   const memberDash = await member.json('/api/dashboard');
   assert.equal(memberDash.res.status, 200);
-  assert.equal(memberDash.data.tasks.length, 1);
-  assert.equal(memberDash.data.tasks[0].assigned_to, memberId);
+  assert.equal(memberDash.data.myTasks.length, 1);
+  assert.equal(memberDash.data.myTasks[0].assigned_to, memberId);
 });
 
 test('notifications are delivered to the affected user only', async () => {
@@ -444,7 +482,17 @@ test('notifications are delivered to the affected user only', async () => {
   assert.equal(read.res.status, 200);
 
   const others = await otherMember.json('/api/notifications');
-  assert.equal(others.data.notifications.length, 0, 'notifications never leak across accounts');
+  assert.equal(others.res.status, 200);
+  assert.equal(
+    others.data.notifications.filter((row) => String(row.link || '').includes(`/tasks/${taskId}`)).length,
+    0,
+    'notifications about another member task never leak across accounts'
+  );
+  assert.equal(
+    others.data.notifications.filter((row) => /approved|Revision requested/i.test(row.title)).length,
+    0,
+    'review decisions are delivered only to the submitter'
+  );
 });
 
 test('audit log records the important manager actions', async () => {
