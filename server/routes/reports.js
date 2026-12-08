@@ -118,7 +118,8 @@ router.get('/team.pdf', auth.requireManager, (req, res) => {
 });
 
 router.get('/member/:id.pdf', (req, res) => {
-  const id = int(req.params.id, 'Member id');
+  const raw = String(req.params.id).replace(/\.pdf$/i, '');
+  const id = raw === 'me' ? Number(req.user.id) : int(raw, 'Member id');
   if (req.user.role === 'member' && Number(req.user.id) !== Number(id)) {
     bad('You can only generate your own report.', 403);
   }

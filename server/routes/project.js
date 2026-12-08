@@ -229,7 +229,14 @@ router.post('/chapters/:id/analyze', auth.requireManager, uploadSource.single('f
   try {
     const chapter = chapterOr404(int(req.params.id, 'Chapter id'));
     if (!req.file) bad('Upload a PDF, DOCX or TXT chapter document.');
-    const extraction = await analyze.extractText(req.file.buffer, req.file.originalname);
+    let extraction;
+    try {
+      extraction = await analyze.extractText(req.file.buffer, req.file.originalname);
+    } catch (readError) {
+      return bad(
+        'That document could not be read. Upload a valid PDF, DOCX or TXT file, or add the sections manually.'
+      );
+    }
     const sections = analyze.detectSections(extraction);
     const suggestions = analyze.suggestTasks(
       sections.map((s) => ({ ...s, id: null })),
